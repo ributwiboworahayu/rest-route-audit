@@ -402,6 +402,36 @@ Route::get('/api/v1/customers/options', fn() => [])->name('api.customers.options
             self.assertEqual(js["summary"]["errors"], 1)
             self.assertEqual(js["routes"][0]["suggested_path"], "/api/web/v1/customers/options")
 
+    def test_multi_target_cross_duplicate_and_diff_ref_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dir_a = Path(tmp) / "svc-a"
+            dir_b = Path(tmp) / "svc-b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            (dir_a / "routes.php").write_text(
+                "<?php\nRoute::get('/api/web/v1/orders', fn() => []);\n",
+                encoding="utf-8",
+            )
+            (dir_b / "routes.go").write_text(
+                'package main\nfunc r(x Router) { x.Get("/api/web/v1/orders", fn) }\n',
+                encoding="utf-8",
+            )
+            cfg = rra.AuditConfig(api_only=True, channel_first=True, channels=("web", "mobile"))
+            routes, findings = rra.run_audit_many([dir_a, dir_b], cfg)
+            self.assertEqual(len(routes), 2)
+            self.assertTrue(any(f.rule_id == "REST-009" for f in findings))
+
+        args_no_ref = rra.parse_args(["routes/", "--diff"])
+        self.assertEqual(args_no_ref.targets, ["routes/"])
+        self.assertEqual(args_no_ref.diff, "")
+
+        args_with_ref = rra.parse_args(["routes/", "openapi.yaml", "--diff", "main"])
+        self.assertEqual(args_with_ref.targets, ["routes/", "openapi.yaml"])
+        self.assertEqual(args_with_ref.diff, "main")
+
+        args_no_diff = rra.parse_args(["routes/"])
+        self.assertIsNone(args_no_diff.diff)
+
 
 if __name__ == "__main__":
     unittest.main()

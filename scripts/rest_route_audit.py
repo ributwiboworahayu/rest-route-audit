@@ -1399,7 +1399,7 @@ def detect_framework(path: Path, forced: str) -> Optional[str]:
     return EXT_TO_FRAMEWORK.get(path.suffix.lower())
 
 
-def get_git_changed_files(target: Path) -> Optional[Set[Path]]:
+def get_git_changed_files(target: Path, diff_ref: Optional[str] = "") -> Optional[Set[Path]]:
     try:
         root_proc = subprocess.run(
             ["git", "-C", str(target if target.is_dir() else target.parent), "rev-parse", "--show-toplevel"],
@@ -1408,13 +1408,14 @@ def get_git_changed_files(target: Path) -> Optional[Set[Path]]:
             check=True,
         )
         repo_root = Path(root_proc.stdout.strip())
+        changed: Set[Path] = set()
+
         status_proc = subprocess.run(
             ["git", "-C", str(repo_root), "status", "--porcelain"],
             capture_output=True,
             text=True,
             check=True,
         )
-        changed: Set[Path] = set()
         for line in status_proc.stdout.splitlines():
             if len(line) < 4:
                 continue
@@ -1422,16 +1423,33 @@ def get_git_changed_files(target: Path) -> Optional[Set[Path]]:
             if " -> " in rel:
                 rel = rel.split(" -> ", 1)[1].strip()
             changed.add((repo_root / rel).resolve())
+
+        if diff_ref:
+            diff_proc = subprocess.run(
+                ["git", "-C", str(repo_root), "diff", "--name-only", f"{diff_ref}...HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            for line in diff_proc.stdout.splitlines():
+                rel = line.strip()
+                if rel:
+                    changed.add((repo_root / rel).resolve())
+
         return changed
     except (subprocess.SubprocessError, FileNotFoundError):
         return None
 
 
-def collect_files(target: Path, framework: str, diff_only: bool) -> List[Tuple[Path, str]]:
-    changed_set = get_git_changed_files(target) if diff_only else None
+def collect_files(
+    target: Path, framework: str, diff_ref: Optional[str] = None
+) -> List[Tuple[Path, str]]:
+    changed_set = get_git_changed_files(target, diff_ref) if diff_ref is not None else None
     results: List[Tuple[Path, str]] = []
 
     if target.is_file():
+        if changed_set is not None and target.resolve() not in changed_set:
+            return results
         fw = detect_framework(target, framework)
         if fw:
             results.append((target, fw))
@@ -1599,10 +1617,12 @@ def filter_routes(entries: Sequence[RouteEntry], config: AuditConfig) -> List[Ro
     return filtered
 
 
-def run_audit(target: Path, config: AuditConfig, diff_only: bool = False) -> Tuple[List[RouteEntry], List[Finding]]:
-    files = collect_files(target, config.framework, diff_only)
+def _collect_routes_for_target(
+    target: Path, config: AuditConfig, diff_ref: Optional[str], show_prefix: bool = False
+) -> List[RouteEntry]:
+    files = collect_files(target, config.framework, diff_ref)
     base_dir = target if target.is_dir() else target.parent
-    all_routes: List[RouteEntry] = []
+    routes: List[RouteEntry] = []
 
     for fpath, fw in files:
         try:
@@ -1610,17 +1630,38 @@ def run_audit(target: Path, config: AuditConfig, diff_only: bool = False) -> Tup
         except (OSError, UnicodeDecodeError):
             continue
         try:
-            rel = str(fpath.relative_to(base_dir))
+            rel_path = fpath.relative_to(base_dir)
+            rel = f"{target.name}/{rel_path}" if (show_prefix and target.is_dir()) else str(rel_path)
         except ValueError:
             rel = str(fpath)
 
         # In auto mode, treat .json strictly as OpenAPI (ignore package.json/composer.json/etc.)
         effective_fw = "openapi" if (config.framework == "auto" and fw == "json") else fw
         extracted = extract_routes(rel, content, effective_fw, full_path=fpath.resolve())
-        all_routes.extend(filter_routes(extracted, config))
+        routes.extend(filter_routes(extracted, config))
+    return routes
 
+
+def run_audit_many(
+    targets: Sequence[Path], config: AuditConfig, diff_ref: Optional[str] = None
+) -> Tuple[List[RouteEntry], List[Finding]]:
+    all_routes: List[RouteEntry] = []
+    seen_files: Set[Path] = set()
+    multi = len(targets) > 1
+    for target in targets:
+        resolved = target.resolve()
+        if resolved in seen_files:
+            continue
+        seen_files.add(resolved)
+        all_routes.extend(_collect_routes_for_target(target, config, diff_ref, show_prefix=multi))
     findings = audit_routes(all_routes, config)
     return all_routes, findings
+
+
+def run_audit(
+    target: Path, config: AuditConfig, diff_only: bool = False
+) -> Tuple[List[RouteEntry], List[Finding]]:
+    return run_audit_many([target], config, diff_ref="" if diff_only else None)
 
 
 def run_audit_stdin(content: str, config: AuditConfig) -> Tuple[List[RouteEntry], List[Finding]]:
@@ -1638,7 +1679,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         prog="rest-route-audit",
         description="Pragmatic RESTful route and channel-first API versioning auditor.",
     )
-    parser.add_argument("target", nargs="?", default=None, help="File or directory to scan (omit with --stdin)")
+    parser.add_argument(
+        "targets",
+        nargs="*",
+        default=[],
+        help="File(s) or director(ies) to scan (omit with --stdin)",
+    )
     parser.add_argument(
         "--stdin",
         action="store_true",
@@ -1687,7 +1733,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=None,
         help=f"Maximum resource segments after API version prefix (default: {DEFAULT_MAX_DEPTH})",
     )
-    parser.add_argument("--diff", action="store_true", help="Only scan git modified/untracked files")
+    parser.add_argument(
+        "--diff",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="REF",
+        help="Only scan changed git files (worktree + staged + untracked, optionally plus diff against REF...HEAD)",
+    )
     parser.add_argument("--inventory", action="store_true", help="Include full route inventory and target paths")
     parser.add_argument(
         "--format",
@@ -1702,8 +1755,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    if not args.stdin and not args.target:
-        print("Error: provide a target path or pass --stdin.", file=sys.stderr)
+    if not args.stdin and not args.targets:
+        print("Error: provide at least one target path or pass --stdin.", file=sys.stderr)
         return 2
 
     try:
@@ -1715,11 +1768,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.stdin:
         routes, findings = run_audit_stdin(sys.stdin.read(), config)
     else:
-        target = Path(args.target)
-        if not target.exists():
-            print(f"Error: target does not exist: {target}", file=sys.stderr)
-            return 2
-        routes, findings = run_audit(target, config, diff_only=args.diff)
+        target_paths = [Path(t) for t in args.targets]
+        for tp in target_paths:
+            if not tp.exists():
+                print(f"Error: target does not exist: {tp}", file=sys.stderr)
+                return 2
+        routes, findings = run_audit_many(target_paths, config, diff_ref=args.diff)
 
     if args.format == "json":
         print(format_json(routes, findings, args.inventory))

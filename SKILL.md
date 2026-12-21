@@ -50,8 +50,9 @@ Run `scripts/rest_route_audit.py` (or `rest-route-audit` if installed):
 # 1. Audit API routes with channel-first versioning and migration table
 python3 scripts/rest_route_audit.py routes/ --api-only --channel-first --channels web,mobile --default-channel web --inventory --format markdown
 
-# 2. Pre-commit check on changed files only
+# 2. Pre-commit check on changed files only (or compare branch against main)
 python3 scripts/rest_route_audit.py . --api-only --channel-first --diff
+python3 scripts/rest_route_audit.py routes/ openapi.yaml --api-only --channel-first --diff main
 
 # 3. Strict CI gate (fails on warnings too)
 python3 scripts/rest_route_audit.py . --api-only --channel-first --strict --format json
