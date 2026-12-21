@@ -50,8 +50,8 @@ Zero-dependency multi-framework static auditor for **both Web/SSR page routes an
 Run `scripts/rest_route_audit.py` (or `rest-route-audit` if installed):
 
 ```bash
-# 1. Audit BOTH Web/SSR pages and API routes (Web-Aware mode)
-python3 scripts/rest_route_audit.py routes/ --channel-first --channels web,mobile --default-channel web
+# 1. Audit BOTH Web/SSR pages and API routes (Web-Aware mode, excluding tests)
+python3 scripts/rest_route_audit.py routes/ crates/ --prod-only --channel-first --channels web,mobile --default-channel web
 
 # 2. Audit API routes only with channel-first migration table
 python3 scripts/rest_route_audit.py routes/ --api-only --channel-first --channels web,mobile --default-channel web --inventory --format markdown
@@ -61,7 +61,7 @@ python3 scripts/rest_route_audit.py . --channel-first --diff
 python3 scripts/rest_route_audit.py routes/ openapi.yaml --channel-first --diff main
 
 # 4. Strict CI gate (fails on warnings too)
-python3 scripts/rest_route_audit.py . --channel-first --strict --format json
+python3 scripts/rest_route_audit.py . --prod-only --channel-first --strict --format json
 
 # 5. Universal stdin mode (works with ANY framework that dumps routes as JSON)
 php artisan route:list --json | python3 scripts/rest_route_audit.py --stdin --channel-first --inventory

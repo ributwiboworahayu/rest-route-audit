@@ -114,6 +114,15 @@ EXCLUDED_DIRS: Set[str] = {
     ".pytest_cache",
 }
 
+TEST_DIRS: Set[str] = {"tests", "test", "__tests__", "spec", "specs", "fixtures", "mocks"}
+TEST_FILE_RE = re.compile(
+    r"(?:Test\.php|_test\.go|\.(?:test|spec)\.[cm]?[jt]s$|^test_.*\.py$|_test\.py$|Test\.(?:java|kt)$|Tests?\.cs$|_spec\.rb$)"
+)
+GRPC_CONNECT_PATH_RE = re.compile(
+    r"^/[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+\.[A-Z][A-Za-z0-9_]*/[A-Z][A-Za-z0-9_]*$"
+)
+RUST_TEST_ATTR_RE = re.compile(r"#\[\s*(?:cfg\s*\(\s*test\s*\)|test|tokio::test|actix_rt::test)\b")
+
 FRAMEWORK_EXTS: Dict[str, Set[str]] = {
     "laravel": {".php"},
     "go": {".go"},
@@ -256,6 +265,7 @@ class Finding:
 @dataclass
 class AuditConfig:
     api_only: bool = False
+    prod_only: bool = False
     channel_first: bool = False
     channels: Tuple[str, ...] = DEFAULT_CHANNELS
     default_channel: str = DEFAULT_CHANNEL
@@ -539,14 +549,79 @@ def extract_go_routes(file_path: str, content: str) -> List[RouteEntry]:
     return entries
 
 
-def extract_rust_routes(file_path: str, content: str) -> List[RouteEntry]:
+def _strip_rust_strings_and_comments(line: str, in_block_comment: bool) -> Tuple[str, bool]:
+    out: List[str] = []
+    i = 0
+    n = len(line)
+    in_string = False
+    while i < n:
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_string:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "/":
+            break
+        if ch == '"':
+            in_string = True
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), in_block_comment
+
+
+def extract_rust_routes(file_path: str, content: str, prod_only: bool = False) -> List[RouteEntry]:
     entries: List[RouteEntry] = []
     lines = content.splitlines()
+    pending_test_block = False
+    skip_brace_depth: Optional[int] = None
+    brace_depth = 0
+    in_block_comment = False
+
     for idx, raw_line in enumerate(lines):
         stripped = raw_line.strip()
+        line_no = idx + 1
+
+        if prod_only:
+            cleaned, in_block_comment = _strip_rust_strings_and_comments(raw_line, in_block_comment)
+            if skip_brace_depth is None and not in_block_comment and RUST_TEST_ATTR_RE.search(stripped):
+                pending_test_block = True
+
+            opens = cleaned.count("{")
+            closes = cleaned.count("}")
+
+            if skip_brace_depth is None and pending_test_block and opens > 0:
+                skip_brace_depth = brace_depth
+                pending_test_block = False
+
+            was_skipping = skip_brace_depth is not None
+            brace_depth += opens - closes
+            if skip_brace_depth is not None and brace_depth <= skip_brace_depth:
+                skip_brace_depth = None
+            if was_skipping:
+                continue
+            if pending_test_block and ";" in cleaned and opens == 0:
+                pending_test_block = False
+
         if stripped.startswith("//"):
             continue
-        line_no = idx + 1
 
         am = RUST_ACTIX_ATTR_RE.search(raw_line)
         if am:
@@ -1083,14 +1158,18 @@ def extract_generic_json_routes(file_path: str, content: str) -> List[RouteEntry
 
 
 def extract_routes(
-    file_path: str, content: str, framework: str, full_path: Optional[Path] = None
+    file_path: str,
+    content: str,
+    framework: str,
+    full_path: Optional[Path] = None,
+    prod_only: bool = False,
 ) -> List[RouteEntry]:
     if framework == "laravel":
         return extract_laravel_routes(file_path, content)
     if framework == "go":
         return extract_go_routes(file_path, content)
     if framework == "rust":
-        return extract_rust_routes(file_path, content)
+        return extract_rust_routes(file_path, content, prod_only=prod_only)
     if framework == "js":
         return extract_js_routes(file_path, content, full_path=full_path)
     if framework == "nestjs":
@@ -1462,7 +1541,7 @@ def get_git_changed_files(target: Path, diff_ref: Optional[str] = "") -> Optiona
 
 
 def collect_files(
-    target: Path, framework: str, diff_ref: Optional[str] = None
+    target: Path, framework: str, diff_ref: Optional[str] = None, prod_only: bool = False
 ) -> List[Tuple[Path, str]]:
     changed_set = get_git_changed_files(target, diff_ref) if diff_ref is not None else None
     results: List[Tuple[Path, str]] = []
@@ -1470,14 +1549,19 @@ def collect_files(
     if target.is_file():
         if changed_set is not None and target.resolve() not in changed_set:
             return results
+        if prod_only and TEST_FILE_RE.search(target.name):
+            return results
         fw = detect_framework(target, framework)
         if fw:
             results.append((target, fw))
         return results
 
+    excluded = EXCLUDED_DIRS | (TEST_DIRS if prod_only else set())
     for dirpath, dirnames, filenames in os.walk(target):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d not in excluded)
         for fname in sorted(filenames):
+            if prod_only and TEST_FILE_RE.search(fname):
+                continue
             fpath = Path(dirpath) / fname
             if changed_set is not None and fpath.resolve() not in changed_set:
                 continue
@@ -1513,6 +1597,7 @@ def build_config(args: argparse.Namespace) -> AuditConfig:
     default_channel = args.default_channel or str(file_cfg.get("default_channel", DEFAULT_CHANNEL))
     max_depth = args.max_depth if args.max_depth is not None else int(file_cfg.get("max_depth", DEFAULT_MAX_DEPTH))
     api_only = bool(args.api_only or file_cfg.get("api_only", False))
+    prod_only = bool(args.prod_only or file_cfg.get("prod_only", False))
     channel_first = bool(args.channel_first or file_cfg.get("channel_first", False))
     framework = args.framework or str(file_cfg.get("framework", "auto"))
 
@@ -1525,6 +1610,7 @@ def build_config(args: argparse.Namespace) -> AuditConfig:
 
     return AuditConfig(
         api_only=api_only,
+        prod_only=prod_only,
         channel_first=channel_first,
         channels=channels,
         default_channel=default_channel,
@@ -1628,6 +1714,9 @@ def format_json(routes: Sequence[RouteEntry], findings: Sequence[Finding], show_
 def filter_routes(entries: Sequence[RouteEntry], config: AuditConfig) -> List[RouteEntry]:
     filtered: List[RouteEntry] = []
     for entry in entries:
+        # Auto-skip gRPC / ConnectRPC procedure paths (/<pkg>.<Service>/<Method>)
+        if GRPC_CONNECT_PATH_RE.match(entry.path):
+            continue
         if config.ignore_paths and any(entry.path.startswith(p) for p in config.ignore_paths):
             continue
         if config.api_only:
@@ -1640,7 +1729,7 @@ def filter_routes(entries: Sequence[RouteEntry], config: AuditConfig) -> List[Ro
 def _collect_routes_for_target(
     target: Path, config: AuditConfig, diff_ref: Optional[str], show_prefix: bool = False
 ) -> List[RouteEntry]:
-    files = collect_files(target, config.framework, diff_ref)
+    files = collect_files(target, config.framework, diff_ref, prod_only=config.prod_only)
     base_dir = target if target.is_dir() else target.parent
     routes: List[RouteEntry] = []
 
@@ -1657,7 +1746,9 @@ def _collect_routes_for_target(
 
         # In auto mode, treat .json strictly as OpenAPI (ignore package.json/composer.json/etc.)
         effective_fw = "openapi" if (config.framework == "auto" and fw == "json") else fw
-        extracted = extract_routes(rel, content, effective_fw, full_path=fpath.resolve())
+        extracted = extract_routes(
+            rel, content, effective_fw, full_path=fpath.resolve(), prod_only=config.prod_only
+        )
         routes.extend(filter_routes(extracted, config))
     return routes
 
@@ -1711,6 +1802,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Read route definitions from stdin as generic JSON (e.g., php artisan route:list --json) or OpenAPI",
     )
     parser.add_argument("--api-only", action="store_true", help="Only inspect /api/* routes (skip web/Livewire pages)")
+    parser.add_argument(
+        "--prod-only",
+        action="store_true",
+        help="Exclude test directories, test files, and Rust #[cfg(test)] blocks",
+    )
     parser.add_argument(
         "--channel-first",
         action="store_true",

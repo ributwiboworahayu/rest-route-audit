@@ -194,9 +194,9 @@ rest-route-audit routes/ --channel-first --channels web,mobile
 # Audit API routes only and generate a channel-first migration table
 rest-route-audit routes/ --api-only --channel-first --channels web,mobile --inventory --format markdown
 
-# Multi-target scan across services + OpenAPI spec
-rest-route-audit services/web/routes services/mobile/routes openapi.yaml \
-  --channel-first --channels web,mobile --format markdown
+# Multi-target scan across services + OpenAPI spec (excluding test files & Rust #[cfg(test)])
+rest-route-audit services/web/routes services/mobile/crates openapi.yaml \
+  --prod-only --channel-first --channels web,mobile --format markdown
 
 # Pre-commit check (only changed git files)
 rest-route-audit routes/ --channel-first --diff
@@ -216,6 +216,7 @@ rest-route-audit . --channel-first --strict --format json
 | `targets...` | `[]` | One or more files or directories to scan (omit when using `--stdin`) |
 | `--stdin` | `false` | Read generic JSON (e.g., `php artisan route:list --json`) or OpenAPI from stdin |
 | `--api-only` | `false` | Restrict scan to `/api/*` routes (skip Web/SSR pages) |
+| `--prod-only` | `false` | Exclude test directories, test files, and Rust `#[cfg(test)]` blocks |
 | `--channel-first` | `false` | Enforce `/api/{channel}/v{N}/...` versioning order on `/api/*` (`REST-001`) |
 | `--channels` | `web,mobile,public,internal` | Comma-separated allowed channel names |
 | `--default-channel` | `web` | Default channel used in fix suggestions |
@@ -233,6 +234,7 @@ rest-route-audit . --channel-first --strict --format json
 ```json
 {
   "api_only": false,
+  "prod_only": true,
   "channel_first": true,
   "channels": ["web", "mobile", "public", "internal"],
   "default_channel": "web",
@@ -258,6 +260,9 @@ No. In `auto` mode, `.json`, `.yaml`, and `.yml` files are only parsed when they
 
 **Why are `POST /maps/expand` and `GET /notifications/unread-count` allowed?**  
 Because `rest-route-audit` is pragmatic, not dogmatic. Explicit non-CRUD `POST` actions (configurable via `allowed_post_actions`) and read-only noun helper sub-resources are treated as valid patterns.
+
+**Are gRPC / ConnectRPC procedure paths flagged as non-kebab-case REST routes?**  
+No. Paths matching `/<package>.<Service>/<Method>` (e.g., `/astron.common.v1.HealthService/Check`) are automatically skipped while normal REST file extensions like `/items.json` (`REST-006`) are still caught.
 
 **How do I run the test suite?**  
 ```bash

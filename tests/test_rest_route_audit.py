@@ -470,6 +470,63 @@ Route::get('/api/v1/customers/options', fn() => [])->name('api.customers.options
         args_no_diff = rra.parse_args(["routes/"])
         self.assertIsNone(args_no_diff.diff)
 
+    def test_prod_only_skips_test_files_dirs_and_rust_cfg_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "routes.php").write_text(
+                "<?php\nRoute::get('/api/web/v1/items', fn() => []);\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "FeatureTest.php").write_text(
+                "<?php\nRoute::get('/api/web/v1/items', fn() => []);\n",
+                encoding="utf-8",
+            )
+            (root / "routes_test.go").write_text(
+                'package main\nfunc t(r Router) { r.Get("/api/web/v1/items", fn) }\n',
+                encoding="utf-8",
+            )
+            (root / "app.test.ts").write_text(
+                "app.get('/api/web/v1/items', handler);\n",
+                encoding="utf-8",
+            )
+            (root / "app.rs").write_text(
+                """
+pub fn router() -> Router {
+    Router::new().route("/healthz", get(healthz_http))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn healthz_works() {
+        let app = Router::new().route("/healthz", get(healthz_http));
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            cfg = rra.AuditConfig(prod_only=True, channel_first=True, channels=("web", "mobile"))
+            routes, findings = rra.run_audit(root, cfg)
+            self.assertEqual(
+                sorted((r.method, r.path) for r in routes),
+                [("GET", "/api/web/v1/items"), ("GET", "/healthz")],
+            )
+            self.assertEqual(findings, [])
+
+    def test_grpc_connect_paths_auto_skipped(self):
+        entries = [
+            rra.RouteEntry("connect.rs", 1, "POST", "/astron.common.v1.HealthService/Check", "rust"),
+            rra.RouteEntry("grpc.rs", 2, "POST", "/grpc.health.v1.Health/Check", "rust"),
+            rra.RouteEntry("api.php", 3, "GET", "/api/web/v1/items.json", "laravel"),
+        ]
+        cfg = rra.AuditConfig(channel_first=True)
+        filtered = rra.filter_routes(entries, cfg)
+        self.assertEqual([r.path for r in filtered], ["/api/web/v1/items.json"])
+        findings = rra.audit_routes(filtered, cfg)
+        self.assertTrue(any(f.rule_id == "REST-006" for f in findings))
+
 
 if __name__ == "__main__":
     unittest.main()
