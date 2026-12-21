@@ -26,6 +26,10 @@ Zero-dependency multi-framework static auditor for RESTful API paths and BFF/gat
    - CRUD resources use plural nouns + HTTP verbs (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).
    - Non-CRUD actions on `POST` are allowed when explicit (`expand`, `search`, `export`, `import`, `verify`, `refresh`, `revoke`, `sync`, `login`, `logout`, `upload`, `uploads`).
    - Read-only UI helper sub-resources (such as `/options`, `/unread-count`, `/version`, `/status`) are valid nouns.
+3. **Web-Aware Mode (non-`/api/*` routes)**
+   - Omit `--api-only` to audit Web/SSR pages alongside API routes (e.g., Laravel/Livewire, Rails, Next.js).
+   - Standard form pages (`GET .../create`, `GET .../new`, `GET .../{id}/edit`) and browser root assets (`/favicon.ico`, `/robots.txt`, `/sitemap.xml`, `/manifest.json`) are allowed on non-`/api/*` paths.
+   - Anti-patterns (`GET /customers/delete/{id}`, `/getUsers`, `snake_case`, trailing slashes, excessive nesting, duplicates, and shadowing like `/{id}` before `/create`) are still flagged, while `/api/*` stays 100% strict.
 
 ## Rule Catalog
 
@@ -49,6 +53,9 @@ Run `scripts/rest_route_audit.py` (or `rest-route-audit` if installed):
 ```bash
 # 1. Audit API routes with channel-first versioning and migration table
 python3 scripts/rest_route_audit.py routes/ --api-only --channel-first --channels web,mobile --default-channel web --inventory --format markdown
+
+# 1b. Audit BOTH Web/SSR pages and API routes (Web-Aware mode)
+python3 scripts/rest_route_audit.py routes/ --channel-first --channels web,mobile --default-channel web
 
 # 2. Pre-commit check on changed files only (or compare branch against main)
 python3 scripts/rest_route_audit.py . --api-only --channel-first --diff

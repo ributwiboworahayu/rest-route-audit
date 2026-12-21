@@ -373,6 +373,44 @@ class RuleEngineTests(unittest.TestCase):
         self.assertIn("REST-009", by_rule)
         self.assertEqual(by_rule["REST-009"].line, 5)
 
+    def test_web_aware_non_api_routes(self):
+        entries = [
+            # Valid web/SSR routes & browser root assets
+            rra.RouteEntry("web.php", 1, "GET", "/sales/customers/create", "laravel", is_page=True),
+            rra.RouteEntry("web.php", 2, "GET", "/sales/customers/{id}/edit", "laravel", is_page=True),
+            rra.RouteEntry("web.php", 3, "GET", "/items/new", "laravel", is_page=True),
+            rra.RouteEntry("web.php", 4, "GET", "/favicon.ico", "laravel"),
+            rra.RouteEntry("web.php", 5, "GET", "/sitemap.xml", "laravel"),
+            # Still flagged on web routes
+            rra.RouteEntry("web.php", 6, "GET", "/sales/customers/delete/{id}", "laravel"),
+            rra.RouteEntry("web.php", 7, "GET", "/getUsers", "laravel"),
+            rra.RouteEntry("web.php", 8, "GET", "/user_profiles", "laravel"),
+            # Route shadowing on web routes
+            rra.RouteEntry("web.php", 9, "GET", "/sales/orders/{id}", "laravel", is_page=True),
+            rra.RouteEntry("web.php", 10, "GET", "/sales/orders/create", "laravel", is_page=True),
+            # Strict mode MUST still apply to /api/*
+            rra.RouteEntry("api.php", 11, "GET", "/api/web/v1/customers/create", "laravel"),
+            rra.RouteEntry("api.php", 12, "GET", "/api/web/v1/customers/{id}/edit", "laravel"),
+        ]
+        findings = self._audit(entries, channel_first=True)
+        by_line = {}
+        for f in findings:
+            by_line.setdefault(f.line, set()).add(f.rule_id)
+
+        for ok_line in (1, 2, 3, 4, 5):
+            self.assertNotIn(ok_line, by_line, f"Expected no findings on line {ok_line}, got {by_line.get(ok_line)}")
+
+        self.assertIn("REST-003", by_line[6])
+        self.assertIn("REST-008", by_line[6])
+        self.assertIn("REST-003", by_line[7])
+        self.assertIn("REST-004", by_line[7])
+        self.assertIn("REST-004", by_line[8])
+        self.assertIn("REST-010", by_line[10])
+        self.assertIn("REST-003", by_line[11])
+        self.assertIn("REST-008", by_line[11])
+        self.assertIn("REST-003", by_line[12])
+        self.assertIn("REST-008", by_line[12])
+
 
 class CliAndFormatTests(unittest.TestCase):
     def test_api_only_and_output_formats(self):

@@ -173,6 +173,9 @@ Measured on Linux (`Python 3.10.12`, 8 CPUs):
 ## CLI reference
 
 ```bash
+# Audit BOTH Web/SSR pages and API routes (Web-Aware mode)
+rest-route-audit routes/ --channel-first --channels web,mobile
+
 # Multi-target scan across services + OpenAPI spec
 rest-route-audit services/web/routes services/mobile/routes openapi.yaml \
   --api-only --channel-first --channels web,mobile --inventory --format markdown
@@ -234,6 +237,9 @@ No. In `auto` mode, `.json`, `.yaml`, and `.yml` files are only parsed when they
 
 **Why are `POST /maps/expand` and `GET /notifications/unread-count` allowed?**  
 Because `rest-route-audit` is pragmatic, not dogmatic. Explicit non-CRUD `POST` actions (configurable via `allowed_post_actions`) and read-only noun helper sub-resources are treated as valid patterns.
+
+**Can I audit Web/SSR routes (not just `/api/*`)?**  
+Yes. Omit `--api-only` to enable Web-Aware auditing: standard form pages (`GET .../create`, `GET .../new`, `GET .../{id}/edit`) and browser root assets (`/favicon.ico`, `/robots.txt`, `/sitemap.xml`, `/manifest.json`) are allowed on non-`/api/*` paths, while casing issues, unsafe verbs (`GET /customers/delete/{id}`), duplicates, and shadowing (`/{id}` before `/create`) are still flagged.
 
 **How do I run the test suite?**  
 ```bash

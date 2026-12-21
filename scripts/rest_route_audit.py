@@ -83,6 +83,16 @@ DEFAULT_ALLOWED_POST_ACTIONS: Set[str] = {
 
 FILE_EXTENSIONS_BAD: Tuple[str, ...] = (".json", ".xml", ".php", ".html", ".htm", ".csv", ".yaml", ".yml")
 
+WEB_FORM_GET_ACTIONS: Set[str] = {"create", "new", "edit"}
+WEB_STATIC_ROOT_PATHS: Set[str] = {
+    "/favicon.ico",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/manifest.json",
+    "/site.webmanifest",
+    "/browserconfig.xml",
+}
+
 KEBAB_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 VERSION_RE = re.compile(r"^v\d+$")
 PARAM_SEG_RE = re.compile(r"^(?:\{[^}]+\}|:[A-Za-z_][A-Za-z0-9_]*|<[^>]+>|\*)$")
@@ -1270,8 +1280,10 @@ def audit_routes(routes: Sequence[RouteEntry], config: AuditConfig) -> List[Find
                 cleaned,
             )
 
-        # REST-006: File extension in API path
-        if segs:
+        is_web_static_root = (not is_api) and (path.lower() in WEB_STATIC_ROOT_PATHS)
+
+        # REST-006: File extension in path (allow standard browser root files on web routes)
+        if segs and not is_web_static_root:
             last_seg = segs[-1]
             lower_last = last_seg.lower()
             for ext in FILE_EXTENSIONS_BAD:
@@ -1287,7 +1299,7 @@ def audit_routes(routes: Sequence[RouteEntry], config: AuditConfig) -> List[Find
                     break
 
         # Inspect resource segments for REST-003, REST-004, REST-008
-        for seg in resource_segs:
+        for seg_idx, seg in enumerate(resource_segs):
             if is_param_segment(seg):
                 continue
 
@@ -1299,7 +1311,7 @@ def audit_routes(routes: Sequence[RouteEntry], config: AuditConfig) -> List[Find
                     break
 
             # REST-004: Non-kebab-case segment
-            if seg_for_case and not KEBAB_RE.match(seg_for_case):
+            if not is_web_static_root and seg_for_case and not KEBAB_RE.match(seg_for_case):
                 kebab = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", seg_for_case)
                 kebab = kebab.replace("_", "-").lower()
                 emit(
@@ -1311,8 +1323,15 @@ def audit_routes(routes: Sequence[RouteEntry], config: AuditConfig) -> List[Find
                 )
 
             lower_seg = seg.lower()
+            is_web_form_leaf = (
+                (not is_api)
+                and route.method == "GET"
+                and seg_idx == len(resource_segs) - 1
+                and lower_seg in WEB_FORM_GET_ACTIONS
+            )
+
             # REST-008: Unsafe GET on mutating action
-            if route.method == "GET" and lower_seg in MUTATING_ACTIONS:
+            if not is_web_form_leaf and route.method == "GET" and lower_seg in MUTATING_ACTIONS:
                 emit(
                     "REST-008",
                     "error",
@@ -1322,17 +1341,18 @@ def audit_routes(routes: Sequence[RouteEntry], config: AuditConfig) -> List[Find
                 )
 
             # REST-003: Verb in path
-            verb = has_crud_verb(seg)
-            if verb:
-                if route.method == "POST" and lower_seg in config.allowed_post_actions:
-                    continue
-                emit(
-                    "REST-003",
-                    "error",
-                    route,
-                    f"CRUD verb '{verb}' found in path segment '{seg}'. Express actions with HTTP methods instead.",
-                    "Replace with a plural noun resource + HTTP method (GET/POST/PUT/PATCH/DELETE).",
-                )
+            if not is_web_form_leaf:
+                verb = has_crud_verb(seg)
+                if verb:
+                    if route.method == "POST" and lower_seg in config.allowed_post_actions:
+                        continue
+                    emit(
+                        "REST-003",
+                        "error",
+                        route,
+                        f"CRUD verb '{verb}' found in path segment '{seg}'. Express actions with HTTP methods instead.",
+                        "Replace with a plural noun resource + HTTP method (GET/POST/PUT/PATCH/DELETE).",
+                    )
 
         # REST-007: Excessive nesting
         param_count = sum(1 for s in resource_segs if is_param_segment(s))
